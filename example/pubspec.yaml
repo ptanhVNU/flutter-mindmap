@@ -24,7 +24,6 @@ dependencies:
   
   expandable_page_view: ^1.0.17
 
-  openai_dart: ^0.4.5
   json_annotation: ^4.9.0
 
 dev_dependencies:
