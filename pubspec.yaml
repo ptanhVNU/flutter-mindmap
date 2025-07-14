@@ -1,5 +1,5 @@
 name: flutter_mind_map
-description: draw a flow chart diagram with different kind of customizable elements. Dashboards can be saved for later use.
+description: draw a mindmap
 version: 1.0.0
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
