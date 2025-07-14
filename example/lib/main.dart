@@ -1,4 +1,3 @@
-import 'package:example/src/features/mindmap/domain/repository/mindmap_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mind_map/flutter_mind_map.dart';
 import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
@@ -71,18 +70,15 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   Future<void> _loadData() async {
-    final repo = MindmapRepository.create();
+    // Simulate a delay for loading data
+    await Future.delayed(const Duration(seconds: 1));
 
-    final cachedMindmap = await repo.getMindmap("mindmap12");
+    // Load the mind map data from JSON
+    final mindMapData = MindMapData.fromJson(_json1);
+    mindmapController.init(mindMapData, MediaQuery.sizeOf(context));
 
-    if (cachedMindmap != null) {
-      mindmapController.init(cachedMindmap, MediaQuery.sizeOf(context));
-      return;
-    }
-
-    final mindmapData = await repo.createMindmap(testingText);
-
-    mindmapController.init(mindmapData, MediaQuery.sizeOf(context));
+    // Alternatively, you can load from a string
+    // mindmapController.loadFromString(testingText);
   }
 
   @override
