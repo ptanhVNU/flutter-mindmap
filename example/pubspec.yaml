@@ -1,0 +1,43 @@
+name: example
+description: Flutter Flow Chart example
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  file_picker: ^8.1.2
+  flutter:
+    sdk: flutter
+  flutter_colorpicker: ^1.0.3
+  flutter_mind_map:
+    path: ../
+  path_provider: ^2.1.5
+  star_menu: ^4.0.1
+  web: ^1.0.0
+  vector_math: ^2.1.4
+  shared_preferences: ^2.5.3
+  modal_bottom_sheet: ^3.0.0
+  emoji_picker_flutter: ^4.3.0
+  popover: ^0.3.1
+  
+  expandable_page_view: ^1.0.17
+
+  openai_dart: ^0.4.5
+  json_annotation: ^4.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  very_good_analysis: ^5.1.0
+  json_serializable: ^6.9.4
+  build_runner: ^2.4.15
+
+flutter:
+
+  uses-material-design: true
+
+  assets:
+    - assets/images/
