@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mind_map/flutter_mind_map.dart';
 
 import 'package:flutter_mind_map/src/objects/rectangle_widget.dart';
+import 'package:vector_math/vector_math_64.dart' hide Colors;
 
 /// Widget that use [element] properties to display it on the dashboard scene
 class ElementWidget extends StatefulWidget {
@@ -62,9 +63,7 @@ class _ElementWidgetState extends State<ElementWidget> {
   }
 
   void _elementChanged() {
-    print(
-        "[ElementWidget] dashboard zoom factor: ${widget.dashboard.zoomFactor}");
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override
@@ -133,12 +132,14 @@ class _ElementWidgetState extends State<ElementWidget> {
 
     return Transform(
       transform: Matrix4.identity()
-        ..translate(widget.element.position.dx, widget.element.position.dy),
+        ..translateByVector3(
+            Vector3(widget.element.position.dx, widget.element.position.dy, 0)),
       child: element,
     );
   }
 
   Widget _buildDraggableWidget(Widget element) {
+    final scale = widget.dashboard.zoomFactor;
     return Listener(
       onPointerDown: (event) {
         delta = event.localPosition;
@@ -148,18 +149,19 @@ class _ElementWidgetState extends State<ElementWidget> {
         childWhenDragging: const SizedBox.shrink(),
         feedback: Material(
           color: Colors.transparent,
-          child: element,
+          child: Transform.scale(
+            scale: scale,
+            alignment: Alignment.topLeft,
+            child: element,
+          ),
         ),
         maxSimultaneousDrags: 1,
         child: element,
         onDragUpdate: (details) {
+          final currentScale = widget.dashboard.zoomFactor;
           widget.element.changePosition(
-            details.globalPosition - widget.dashboard.position - delta,
+            widget.element.position + details.delta / currentScale,
           );
-        },
-        onDragEnd: (details) {
-          widget.element
-              .changePosition(details.offset - widget.dashboard.position);
         },
       ),
     );

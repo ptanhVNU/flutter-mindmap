@@ -637,37 +637,82 @@ class MindMapController extends ChangeNotifier {
   /// Tạo bố cục cho mind map từ dữ liệu và cấu hình cho trước
   void layoutMindMap(MindMapData data, MindMapConfig config,
       {bool preservePositions = false}) {
-    // Xóa tất cả elements hiện tại khi không phải là update
+    final existingNodes = <String, NodeElement>{};
+    if (preservePositions) {
+      for (final element in elements) {
+        existingNodes[element.id] = element;
+      }
+    }
     if (!preservePositions) {
       elements.clear();
     }
 
-    // Tạo đồ thị từ dữ liệu
+    // 1. Xây dựng đồ thị từ dữ liệu
     final (graph, edges) = _buildGraph(data);
-
     this.graph = graph;
 
-    // Áp dụng thuật toán bố trí cây
-    _applyTreeLayout(config, data);
-
-    // Tính toán cấp độ các node để gán màu
+    // 2. Tính toán cấp độ các node để gán màu
     final nodeLevels = _calculateNodeLevels(data);
 
-    // Tạo NodeElements từ layout đã tính toán
+    // 3. Đo kích thước thực tế của tất cả node TRƯỚC khi chạy thuật toán layout
+    final nodeSizes = _measureAndAssignGraphNodeSizes(graph, data, config);
+
+    // 4. Áp dụng thuật toán bố trí cây với kích thước chính xác
+    _applyTreeLayout(config, data);
+
+    // 5. Tạo NodeElements từ layout đã tính toán
     final nodeMap = _createElementsFromLayout(
       graph,
       nodeLevels,
+      nodeSizes,
+      existingNodes,
       data,
       config,
       preservePositions,
     );
 
-    // Tạo connections giữa các nodes
+    // 6. Tạo connections giữa các nodes
     _createConnections(data, nodeMap);
 
-    _applyTreeLayout(config, data);
-
     notifyListeners();
+  }
+
+  /// Đo kích thước text và padding của từng node trước khi chạy layout.
+  Map<String, Size> _measureAndAssignGraphNodeSizes(
+    TreeGraph graph,
+    MindMapData data,
+    MindMapConfig config,
+  ) {
+    final sizes = <String, Size>{};
+    final textStyle = config.getTextStyle(isDarkMode);
+    final horizontalPadding = config.nodePadding.horizontal;
+    final verticalPadding = config.nodePadding.vertical;
+    const defaultIconAllowance = 30.0;
+
+    for (final node in data.nodes) {
+      final textSpan = TextSpan(text: node.name, style: textStyle);
+      final textPainter = TextPainter(
+        text: textSpan,
+        textDirection: TextDirection.ltr,
+        maxLines: 3,
+        ellipsis: '...',
+      )..layout(maxWidth: config.maxTextWidth);
+
+      final width =
+          math.max(100, textPainter.width + horizontalPadding).toDouble();
+      final height =
+          math.max(50, textPainter.height + verticalPadding).toDouble();
+
+      final boxSize = Size(width, height);
+      sizes[node.id] = boxSize;
+
+      final graphNode = graph.getNodeUsingId(node.id);
+      graphNode.size = Size(
+        width + defaultIconAllowance,
+        height + defaultIconAllowance,
+      );
+    }
+    return sizes;
   }
 
   /// Khởi tạo mind map từ dữ liệu mới
@@ -755,42 +800,22 @@ class MindMapController extends ChangeNotifier {
   Map<String, NodeElement> _createElementsFromLayout(
       TreeGraph graph,
       Map<String, int> nodeLevels,
+      Map<String, Size> nodeSizes,
+      Map<String, NodeElement> existingNodes,
       MindMapData data,
       MindMapConfig config,
       bool preservePositions) {
     final nodeMap = <String, NodeElement>{};
-    final existingNodes = <String, NodeElement>{};
 
-    // Nếu giữ lại vị trí, lưu trữ các node hiện tại
     if (preservePositions) {
-      for (final element in elements) {
-        existingNodes[element.id] = element;
-      }
       elements.clear();
     }
 
     for (final node in data.nodes) {
       final graphNode = graph.getNodeUsingId(node.id);
-
-      // Tính toán kích thước dựa trên nội dung
-      final textSpan =
-          TextSpan(text: node.name, style: config.getTextStyle(isDarkMode));
-      final textPainter = TextPainter(
-        text: textSpan,
-        textDirection: TextDirection.ltr,
-        maxLines: 3,
-      )..layout(maxWidth: config.maxTextWidth);
-
-      final horizontalPadding = config.nodePadding.horizontal;
-      final verticalPadding = config.nodePadding.vertical;
-
-      final width =
-          (math.max(100, textPainter.width + horizontalPadding)).toDouble();
-      final height =
-          (math.max(50, textPainter.height + verticalPadding)).toDouble();
-
-      // Cập nhật kích thước của node trong đồ thị
-      graphNode.size = Size(width, height);
+      final boxSize = nodeSizes[node.id] ?? const Size(100, 50);
+      final width = boxSize.width;
+      final height = boxSize.height;
 
       // Lấy cấp độ node để gán màu
       final level = nodeLevels[node.id] ?? 0;
@@ -798,13 +823,10 @@ class MindMapController extends ChangeNotifier {
       // Xác định vị trí node
       Offset position;
       if (preservePositions && existingNodes.containsKey(node.id)) {
-        // Giữ lại vị trí hiện tại nếu được yêu cầu
         position = existingNodes[node.id]!.position;
       } else if (node.position != null) {
-        // Sử dụng vị trí từ dữ liệu nếu có
         position = Offset(node.position!.x, node.position!.y);
       } else {
-        // Sử dụng vị trí tính toán từ thuật toán
         position = Offset(
           graphNode.position.dx + width / 2,
           graphNode.position.dy + height / 2,
@@ -815,7 +837,7 @@ class MindMapController extends ChangeNotifier {
       final nodeElement = NodeElement(
         data: node,
         position: position,
-        size: Size(width, height),
+        size: boxSize,
         text: node.name,
         textStyle: config.getTextStyle(isDarkMode),
         textSize: config.getTextStyle(isDarkMode).fontSize ?? 16,
@@ -878,13 +900,9 @@ class MindMapController extends ChangeNotifier {
     final nodes = <MindMapNode>[];
     final edges = <MindMapEdge>[];
 
-    final currentZoom = backgroundParams.scale;
-
     for (final element in elements) {
-      // Nếu zoom factor hiện tại khác 1.0, cần chuẩn hóa vị trí
-      final normalizedPosition = currentZoom != 1.0
-          ? _normalizePositionToScale1(element.position, currentZoom)
-          : element.position;
+      // Positions are stored in scene coordinates (scale 1.0)
+      final normalizedPosition = element.position;
 
       nodes.add(
         MindMapNode(
@@ -909,24 +927,6 @@ class MindMapController extends ChangeNotifier {
     }
 
     return MindMapData(nodes: nodes, edges: edges);
-  }
-
-  /// Chuyển đổi tọa độ từ hệ zoom hiện tại về hệ zoom=1.0
-  Offset _normalizePositionToScale1(Offset position, double currentZoom) {
-    // Để chuẩn hóa về zoom 1.0, chia vị trí cho hệ số zoom hiện tại
-    final viewportCenter = Offset(
-      dashboardSize.width / 2,
-      dashboardSize.height / 2,
-    );
-
-    // Tính toán vị trí tương đối so với trung tâm
-    final relativeToCenter = position - viewportCenter;
-
-    // Chuẩn hóa khoảng cách tương đối về zoom 1.0
-    final normalizedRelative = (relativeToCenter / currentZoom);
-
-    // Chuyển lại về tọa độ tuyệt đối
-    return viewportCenter + normalizedRelative;
   }
 
   void changeOrientation(

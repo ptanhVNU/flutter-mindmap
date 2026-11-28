@@ -434,7 +434,217 @@ class ArrowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(ArrowPainter oldDelegate) {
-    return true;
+    return oldDelegate.from != from ||
+        oldDelegate.to != to ||
+        oldDelegate.params.color != params.color ||
+        oldDelegate.params.thickness != params.thickness;
+  }
+
+  @override
+  bool? hitTest(Offset position) => false;
+}
+
+/// Renders all mindmap connections in a single [CustomPaint] pass.
+class ConnectionsLayer extends StatefulWidget {
+  /// Creates a batched connections layer for [controller].
+  const ConnectionsLayer({
+    required this.controller,
+    super.key,
+  });
+
+  /// The mindmap controller whose elements and connections are painted.
+  final MindMapController controller;
+
+  @override
+  State<ConnectionsLayer> createState() => _ConnectionsLayerState();
+}
+
+class _ConnectionsLayerState extends State<ConnectionsLayer> {
+  final _repaintNotifier = ValueNotifier<int>(0);
+  final Set<NodeElement> _subscribedElements = {};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+    _syncElementListeners();
+  }
+
+  @override
+  void didUpdateWidget(ConnectionsLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _clearElementListeners();
+      widget.controller.addListener(_onControllerChanged);
+      _syncElementListeners();
+    }
+  }
+
+  void _onControllerChanged() {
+    _syncElementListeners();
+    _repaintNotifier.value++;
+  }
+
+  void _onElementChanged() {
+    _repaintNotifier.value++;
+  }
+
+  void _syncElementListeners() {
+    final current = widget.controller.elements.toSet();
+    final removed = _subscribedElements.difference(current);
+    for (final el in removed) {
+      el.removeListener(_onElementChanged);
+      _subscribedElements.remove(el);
+    }
+    final added = current.difference(_subscribedElements);
+    for (final el in added) {
+      el.addListener(_onElementChanged);
+      _subscribedElements.add(el);
+    }
+  }
+
+  void _clearElementListeners() {
+    for (final el in _subscribedElements) {
+      el.removeListener(_onElementChanged);
+    }
+    _subscribedElements.clear();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    _clearElementListeners();
+    _repaintNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: ConnectionsPainter(
+          controller: widget.controller,
+          repaint: _repaintNotifier,
+        ),
+        child: const SizedBox.expand(),
+      ),
+    );
+  }
+}
+
+/// Paints all element-to-element cubic connections in a single canvas pass.
+class ConnectionsPainter extends CustomPainter {
+  ///
+  ConnectionsPainter({
+    required this.controller,
+    super.repaint,
+  });
+
+  /// Controller containing the elements to connect.
+  final MindMapController controller;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final elements = controller.elements;
+    if (elements.isEmpty) return;
+
+    final elementById = <String, NodeElement>{
+      for (final el in elements) el.id: el,
+    };
+
+    final paint = Paint()..style = PaintingStyle.stroke;
+
+    for (final src in elements) {
+      if (src.next.isEmpty) continue;
+      for (final conn in src.next) {
+        final dest = elementById[conn.destElementId];
+        if (dest == null) continue;
+
+        final params = conn.arrowParams;
+        final from = Offset(
+          src.position.dx +
+              src.iconSize / 2.0 +
+              (src.size.width * ((params.startArrowPosition.x + 1) / 2)),
+          src.position.dy +
+              src.iconSize / 2.0 +
+              (src.size.height * ((params.startArrowPosition.y + 1) / 2)),
+        );
+        final to = Offset(
+          dest.position.dx +
+              dest.iconSize / 2.0 +
+              (dest.size.width * ((params.endArrowPosition.x + 1) / 2)),
+          dest.position.dy +
+              dest.iconSize / 2.0 +
+              (dest.size.height * ((params.endArrowPosition.y + 1) / 2)),
+        );
+
+        paint
+          ..color = params.color
+          ..strokeWidth = params.thickness;
+
+        final path = _buildCubicPath(from, to, params);
+        canvas.drawPath(path, paint);
+      }
+    }
+  }
+
+  Path _buildCubicPath(Offset from, Offset to, ArrowParams params) {
+    final totalDistance = (to - from).distance;
+    final isHorizontalDominant = (to.dx - from.dx).abs() > (to.dy - from.dy).abs();
+    final controlDistance = totalDistance * params.tension * 0.5;
+
+    Offset p1;
+    Offset p2;
+
+    if (isHorizontalDominant) {
+      if (from.dx < to.dx) {
+        p1 = Offset(from.dx + controlDistance, from.dy);
+        p2 = Offset(to.dx - controlDistance, to.dy);
+      } else {
+        p1 = Offset(from.dx - controlDistance, from.dy);
+        p2 = Offset(to.dx + controlDistance, to.dy);
+      }
+    } else {
+      if (from.dy < to.dy) {
+        p1 = Offset(from.dx, from.dy + controlDistance);
+        p2 = Offset(to.dx, to.dy - controlDistance);
+      } else {
+        p1 = Offset(from.dx, from.dy - controlDistance);
+        p2 = Offset(to.dx, to.dy + controlDistance);
+      }
+    }
+
+    if (params.startArrowPosition != Alignment.center) {
+      final offsetFactor = totalDistance * 0.1;
+      if (params.startArrowPosition.x > 0) p1 = Offset(p1.dx + offsetFactor, p1.dy);
+      if (params.startArrowPosition.x < 0) p1 = Offset(p1.dx - offsetFactor, p1.dy);
+      if (params.startArrowPosition.y > 0) p1 = Offset(p1.dx, p1.dy + offsetFactor);
+      if (params.startArrowPosition.y < 0) p1 = Offset(p1.dx, p1.dy - offsetFactor);
+    }
+
+    if (params.endArrowPosition != Alignment.center) {
+      final offsetFactor = totalDistance * 0.1;
+      if (params.endArrowPosition.x > 0) p2 = Offset(p2.dx + offsetFactor, p2.dy);
+      if (params.endArrowPosition.x < 0) p2 = Offset(p2.dx - offsetFactor, p2.dy);
+      if (params.endArrowPosition.y > 0) p2 = Offset(p2.dx, p2.dy + offsetFactor);
+      if (params.endArrowPosition.y < 0) p2 = Offset(p2.dx, p2.dy - offsetFactor);
+    }
+
+    if (!isHorizontalDominant && (to.dx - from.dx).abs() > totalDistance * 0.1) {
+      final xOffset = (to.dx - from.dx) * 0.3;
+      p1 = Offset(p1.dx + xOffset, p1.dy);
+      p2 = Offset(p2.dx - xOffset, p2.dy);
+    }
+
+    return Path()
+      ..moveTo(from.dx, from.dy)
+      ..cubicTo(p1.dx, p1.dy, p2.dx, p2.dy, to.dx, to.dy);
+  }
+
+  @override
+  bool shouldRepaint(ConnectionsPainter oldDelegate) {
+    return oldDelegate.controller != controller;
   }
 
   @override

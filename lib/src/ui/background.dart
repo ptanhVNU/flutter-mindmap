@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Defines grid parameters.
@@ -9,6 +10,7 @@ class BackgroundParams extends ChangeNotifier {
     this.secondarySquareStep = 5,
     Color backgroundColor = const Color(0xFFF5F5F5),
     this.gridColor = Colors.black12,
+    this.showGrid = false,
     void Function(double scale)? onScaleUpdate,
   }) : rawGridSquareSize = gridSquare {
     _backgroundColor = backgroundColor;
@@ -27,6 +29,9 @@ class BackgroundParams extends ChangeNotifier {
   /// How many vertical or horizontal lines to draw the marked lines.
   final int secondarySquareStep;
 
+  /// Whether to render the background grid lines.
+  final bool showGrid;
+
   /// Grid background color.
   late Color _backgroundColor;
 
@@ -42,6 +47,7 @@ class BackgroundParams extends ChangeNotifier {
   /// get, set background color
   Color get backgroundColor => _backgroundColor;
   set backgroundColor(Color color) {
+    if (_backgroundColor == color) return;
     _backgroundColor = color;
     notifyListeners();
   }
@@ -66,6 +72,7 @@ class BackgroundParams extends ChangeNotifier {
 
   ///
   void setScale(double factor, Offset focalPoint) {
+    if (scale == factor) return;
     _offset = Offset(
       focalPoint.dx * (1 - factor),
       focalPoint.dy * (1 - factor),
@@ -85,98 +92,114 @@ class BackgroundParams extends ChangeNotifier {
   Offset get offset => _offset;
 }
 
-/// Uses a CustomPainter to draw a grid with the given parameters
-class GridBackground extends StatelessWidget {
-  ///
-  GridBackground({
+/// Viewport-filling background synchronized with [transformationListenable].
+class MindMapBackground extends StatelessWidget {
+  /// Creates a unified mindmap background.
+  MindMapBackground({
     super.key,
     BackgroundParams? params,
+    this.transformationListenable,
   }) : params = params ?? BackgroundParams();
 
-  /// Grid parameters
+  /// Background and grid parameters.
   final BackgroundParams params;
+
+  /// Optional [TransformationController] matrix listenable to keep grid in sync.
+  final ValueListenable<Matrix4>? transformationListenable;
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: params,
-      builder: (context, _) {
-        return RepaintBoundary(
-          child: CustomPaint(
-            size: Size(2000, 2000),
-            painter: _GridBackgroundPainter(
-              params: params,
-              dx: params.offset.dx,
-              dy: params.offset.dy,
-            ),
-          ),
-        );
-      },
+    final listenable = transformationListenable != null
+        ? Listenable.merge([params, transformationListenable!])
+        : params;
+
+    return RepaintBoundary(
+      child: CustomPaint(
+        size: Size.infinite,
+        isComplex: false,
+        willChange: params.showGrid,
+        painter: _MindMapBackgroundPainter(
+          params: params,
+          transformationListenable: transformationListenable,
+          repaint: listenable,
+        ),
+      ),
     );
   }
 }
 
-class _GridBackgroundPainter extends CustomPainter {
-  _GridBackgroundPainter({
+/// Legacy alias kept for backwards compatibility.
+class GridBackground extends MindMapBackground {
+  ///
+  GridBackground({
+    super.key,
+    super.params,
+    super.transformationListenable,
+  });
+}
+
+class _MindMapBackgroundPainter extends CustomPainter {
+  _MindMapBackgroundPainter({
     required this.params,
-    required this.dx,
-    required this.dy,
+    required this.transformationListenable,
+    super.repaint,
   });
 
   final BackgroundParams params;
-  final double dx;
-  final double dy;
+  final ValueListenable<Matrix4>? transformationListenable;
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Background
-    final paint = Paint()..color = params.backgroundColor;
-
+    final bgPaint = Paint()..color = params.backgroundColor;
     canvas.drawRect(
-      Rect.fromPoints(Offset.zero, Offset(size.width, size.height)),
-      paint,
+      Rect.fromLTWH(0, 0, size.width, size.height),
+      bgPaint,
     );
 
-    // grid
-    // paint
-    //   ..color = params.gridColor
-    //   ..style = PaintingStyle.stroke;
+    if (!params.showGrid) return;
 
-    // // Calculate the starting points for x and y
-    // final startX = dx % (params.gridSquare * params.secondarySquareStep);
-    // final startY = dy % (params.gridSquare * params.secondarySquareStep);
+    final matrix = transformationListenable?.value;
+    final dx = matrix != null ? matrix.storage[12] : params.offset.dx;
+    final dy = matrix != null ? matrix.storage[13] : params.offset.dy;
+    final currentScale =
+        matrix != null ? matrix.getMaxScaleOnAxis() : params.scale;
 
-    // // Calculate the number of lines to draw outside the visible area
-    // const extraLines = 2;
+    final gridSquare = params.rawGridSquareSize * currentScale;
+    if (gridSquare <= 2.0) return;
 
-    // // Draw vertical lines
-    // for (var x = startX - extraLines * params.gridSquare;
-    //     x < size.width + extraLines * params.gridSquare;
-    //     x += params.gridSquare) {
-    //   paint.strokeWidth = ((x - startX) / params.gridSquare).round() %
-    //               params.secondarySquareStep ==
-    //           0
-    //       ? params.gridThickness * 2.0
-    //       : params.gridThickness;
-    //   canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-    // }
+    final paint = Paint()
+      ..color = params.gridColor
+      ..style = PaintingStyle.stroke;
 
-    // // Draw horizontal lines
-    // for (var y = startY - extraLines * params.gridSquare;
-    //     y < size.height + extraLines * params.gridSquare;
-    //     y += params.gridSquare) {
-    //   paint.strokeWidth = ((y - startY) / params.gridSquare).round() %
-    //               params.secondarySquareStep ==
-    //           0
-    //       ? params.gridThickness * 2.0
-    //       : params.gridThickness;
-    //   canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    // }
+    final step = gridSquare * params.secondarySquareStep;
+    final startX = dx % step;
+    final startY = dy % step;
+    const extraLines = 2;
+
+    for (var x = startX - extraLines * gridSquare;
+        x < size.width + extraLines * gridSquare;
+        x += gridSquare) {
+      final isSecondary =
+          ((x - startX) / gridSquare).round() % params.secondarySquareStep == 0;
+      paint.strokeWidth =
+          isSecondary ? params.gridThickness * 2.0 : params.gridThickness;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+
+    for (var y = startY - extraLines * gridSquare;
+        y < size.height + extraLines * gridSquare;
+        y += gridSquare) {
+      final isSecondary =
+          ((y - startY) / gridSquare).round() % params.secondarySquareStep == 0;
+      paint.strokeWidth =
+          isSecondary ? params.gridThickness * 2.0 : params.gridThickness;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
   }
 
   @override
-  bool shouldRepaint(_GridBackgroundPainter oldDelegate) {
-    debugPrint('shouldRepaint ${oldDelegate.dx} $dx ${oldDelegate.dy} $dy');
-    return oldDelegate.dx != dx || oldDelegate.dy != dy;
+  bool shouldRepaint(_MindMapBackgroundPainter oldDelegate) {
+    return oldDelegate.params != params ||
+        oldDelegate.transformationListenable != transformationListenable;
   }
 }
