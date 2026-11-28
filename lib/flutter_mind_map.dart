@@ -10,3 +10,4 @@ export 'src/ui/background.dart' show BackgroundParams;
 export 'src/algorithm/algo.dart';
 export 'src/mindmap_config.dart';
 export 'src/mindmap_theme.dart';
+export 'src/mindmap_animation_controller.dart';

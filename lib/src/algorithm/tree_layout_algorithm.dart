@@ -59,15 +59,244 @@ class TreeLayoutAlgorithm extends Algorithm {
     nodeData.clear();
     initData(graph);
     var firstNode = getFirstNode(graph!);
-    firstWalk(graph, firstNode, 0, 0);
-    secondWalk(graph, firstNode, 0.0);
-    checkUnconnectedNotes(graph);
-    positionNodes(graph);
+    if (isCenterOutward()) {
+      _layoutCenterOutward(graph, firstNode);
+    } else if (isFourWay()) {
+      _layoutFourWay(graph, firstNode);
+    } else {
+      firstWalk(graph, firstNode, 0, 0);
+      secondWalk(graph, firstNode, 0.0);
+      checkUnconnectedNotes(graph);
+      positionNodes(graph);
+    }
 
     resolveCollisions(graph);
 
     shiftCoordinates(graph, shiftX, shiftY);
     return calculateGraphSize(graph);
+  }
+
+  /// Subtree-aware radial layout: allocates disjoint angular wedges
+  /// proportional to subtree weight with compact radial distances.
+  void _layoutCenterOutward(TreeGraph graph, TreeNode root) {
+    final weights = <TreeNode, double>{};
+    double computeWeight(TreeNode node, int depth) {
+      getNodeData(node)?.depth = depth;
+      final children = successorsOf(node);
+      if (children.isEmpty) {
+        weights[node] = 1.0;
+        return 1.0;
+      }
+      var sum = 0.0;
+      for (final child in children) {
+        sum += computeWeight(child, depth + 1);
+      }
+      // Sublinear compression prevents huge branches from starving small ones
+      weights[node] = max(1.0, pow(sum, 0.75).toDouble());
+      return weights[node]!;
+    }
+
+    computeWeight(root, 0);
+
+    // Place root centered at origin
+    root.position = Offset(-root.width / 2, -root.height / 2);
+
+    void placeSubtree(
+      TreeNode node,
+      double startAngle,
+      double endAngle,
+      double parentRadius,
+      int depth,
+    ) {
+      final children = successorsOf(node);
+      if (children.isEmpty) return;
+
+      final totalSpan = endAngle - startAngle;
+      final totalWeight =
+          children.fold<double>(0.0, (sum, c) => sum + (weights[c] ?? 1.0));
+      var currentAngle = startAngle;
+
+      for (var i = 0; i < children.length; i++) {
+        final child = children[i];
+        final childWeight = weights[child] ?? 1.0;
+
+        // Blend equal share (35%) and subtree weight (65%) at depth 1
+        // so single-leaf branches don't get squeezed into tiny wedges.
+        final weightShare = childWeight / totalWeight;
+        final equalShare = 1.0 / children.length;
+        final share =
+            depth == 1 ? (0.35 * equalShare + 0.65 * weightShare) : weightShare;
+
+        final wedgeSpan = totalSpan * share;
+        final midAngle = currentAngle + wedgeSpan / 2;
+
+        // Radial extent of parent & child along midAngle
+        final cosA = cos(midAngle).abs();
+        final sinA = sin(midAngle).abs();
+        final parentRadialHalf = (node.width * cosA + node.height * sinA) / 2;
+        final childRadialHalf = (child.width * cosA + child.height * sinA) / 2;
+
+        // Compact base radial step from parent
+        final baseStep =
+            parentRadialHalf + childRadialHalf + configuration.levelSeparation;
+        var radius = parentRadius + baseStep;
+
+        // Tangential size of child perpendicular to midAngle
+        final childTangential = child.width * sinA + child.height * cosA;
+        final neededChord = childTangential + 20.0;
+
+        // Gently expand radius only if arc is too tight, capped to avoid huge jumps
+        final effectiveWedge = max(wedgeSpan, 0.22);
+        final idealRadiusForArc = neededChord / effectiveWedge;
+        final maxAllowedRadius =
+            parentRadius + baseStep + configuration.levelSeparation * 0.9;
+
+        if (idealRadiusForArc > radius) {
+          radius = min(idealRadiusForArc, maxAllowedRadius);
+        }
+
+        // For dense sibling groups, stagger alternate siblings slightly
+        // instead of pushing the entire ring far outward.
+        if (children.length >= 4 && idealRadiusForArc > maxAllowedRadius) {
+          if (i.isOdd) {
+            radius += min(child.height, child.width) * 0.75;
+          }
+        }
+
+        final cx = radius * cos(midAngle);
+        final cy = radius * sin(midAngle);
+        child.position = Offset(cx - child.width / 2, cy - child.height / 2);
+
+        placeSubtree(
+          child,
+          currentAngle,
+          currentAngle + wedgeSpan,
+          radius,
+          depth + 1,
+        );
+        currentAngle += wedgeSpan;
+      }
+    }
+
+    placeSubtree(root, -pi / 2, 3 * pi / 2, 0.0, 1);
+  }
+
+  /// Quadrant-balanced layout: partitions level-1 subtrees across 4 quadrants
+  /// and reserves full subtree extents so branches never overlap.
+  void _layoutFourWay(TreeGraph graph, TreeNode root) {
+    void assignDepths(TreeNode node, int depth) {
+      getNodeData(node)?.depth = depth;
+      for (final child in successorsOf(node)) {
+        assignDepths(child, depth + 1);
+      }
+    }
+
+    assignDepths(root, 0);
+    root.position = Offset(-root.width / 2, -root.height / 2);
+
+    final level1 = successorsOf(root);
+    if (level1.isEmpty) return;
+
+    // 0: top (-y), 1: right (+x), 2: bottom (+y), 3: left (-x)
+    final quadrants = List.generate(4, (_) => <TreeNode>[]);
+    for (var i = 0; i < level1.length; i++) {
+      quadrants[i % 4].add(level1[i]);
+    }
+
+    final spanCache = <TreeNode, double>{};
+    double computeSpan(TreeNode node, bool horizontalSpread) {
+      final children = successorsOf(node);
+      final ownSpan = horizontalSpread ? node.width : node.height;
+      if (children.isEmpty) {
+        spanCache[node] = ownSpan;
+        return ownSpan;
+      }
+      var childrenSpan = 0.0;
+      for (var i = 0; i < children.length; i++) {
+        childrenSpan += computeSpan(children[i], horizontalSpread);
+        if (i > 0) childrenSpan += configuration.siblingSeparation * 0.5;
+      }
+      final total = max(ownSpan, childrenSpan);
+      spanCache[node] = total;
+      return total;
+    }
+
+    void placeBranch(
+      TreeNode node,
+      int quadrant,
+      double centerAlongSpread,
+      double depthOffset,
+    ) {
+      final horizontalSpread = quadrant == 0 || quadrant == 2;
+      double cx;
+      double cy;
+
+      switch (quadrant) {
+        case 0: // Top (-y)
+          cx = centerAlongSpread;
+          cy = -depthOffset - node.height / 2;
+          break;
+        case 1: // Right (+x)
+          cx = depthOffset + node.width / 2;
+          cy = centerAlongSpread;
+          break;
+        case 2: // Bottom (+y)
+          cx = centerAlongSpread;
+          cy = depthOffset + node.height / 2;
+          break;
+        case 3: // Left (-x)
+        default:
+          cx = -depthOffset - node.width / 2;
+          cy = centerAlongSpread;
+          break;
+      }
+
+      node.position = Offset(cx - node.width / 2, cy - node.height / 2);
+
+      final children = successorsOf(node);
+      if (children.isEmpty) return;
+
+      final totalChildrenSpan = children.fold<double>(
+            0.0,
+            (sum, c) => sum + (spanCache[c] ?? 100.0),
+          ) +
+          (children.length - 1) * (configuration.siblingSeparation * 0.5);
+
+      var cursor = centerAlongSpread - totalChildrenSpan / 2;
+      final nodeDepthExtent = horizontalSpread ? node.height : node.width;
+      final nextDepthOffset =
+          depthOffset + nodeDepthExtent + configuration.levelSeparation;
+
+      for (final child in children) {
+        final childSpan = spanCache[child] ?? 100.0;
+        final childCenter = cursor + childSpan / 2;
+        placeBranch(child, quadrant, childCenter, nextDepthOffset);
+        cursor += childSpan + configuration.siblingSeparation * 0.5;
+      }
+    }
+
+    for (var q = 0; q < 4; q++) {
+      final roots = quadrants[q];
+      if (roots.isEmpty) continue;
+      final horizontalSpread = q == 0 || q == 2;
+
+      var totalSpan = 0.0;
+      for (var i = 0; i < roots.length; i++) {
+        totalSpan += computeSpan(roots[i], horizontalSpread);
+        if (i > 0) totalSpan += configuration.subtreeSeparation * 0.6;
+      }
+
+      final rootDepthExtent = horizontalSpread ? root.height : root.width;
+      final startDepthOffset =
+          rootDepthExtent / 2 + configuration.levelSeparation;
+
+      var cursor = -totalSpan / 2;
+      for (final branchRoot in roots) {
+        final branchSpan = spanCache[branchRoot] ?? 100.0;
+        placeBranch(branchRoot, q, cursor + branchSpan / 2, startDepthOffset);
+        cursor += branchSpan + configuration.subtreeSeparation * 0.6;
+      }
+    }
   }
 
   TreeNode getFirstNode(TreeGraph graph) =>
@@ -696,7 +925,7 @@ class TreeLayoutAlgorithm extends Algorithm {
   List<TreeNode> sortByLevel(TreeGraph graph, bool descending) {
     var nodes = <TreeNode>[...graph.nodes];
     if (descending) {
-      nodes.reversed;
+      nodes = nodes.reversed.toList();
     }
     nodes.sort((data1, data2) => compare(
         getNodeData(data1)?.depth ?? 0, getNodeData(data2)?.depth ?? 0));
@@ -768,68 +997,81 @@ class TreeLayoutAlgorithm extends Algorithm {
     // graphHeight = height;
   }
 
-  // Thêm hàm này vào class TreeLayoutAlgorithm
+  /// Full-graph AABB collision resolution across all nodes (regardless of depth)
+  /// so no two nodes' bounding boxes overlap.
   void resolveCollisions(TreeGraph graph) {
-    const double minDistance = 10.0; // Khoảng cách tối thiểu giữa các node
-    const int maxIterations = 5;
+    const double minPadding = 16.0;
+    const int maxIterations = 50;
+    final nodes = graph.nodes;
+    if (nodes.length < 2) return;
 
     for (int iteration = 0; iteration < maxIterations; iteration++) {
       bool hasCollision = false;
 
-      // Nhóm các node theo cấp độ để chỉ so sánh nodes ở cùng cấp
-      final nodesByLevel = <int, List<TreeNode>>{};
-      for (var node in graph.nodes) {
-        final depth = getNodeData(node)?.depth ?? 0;
-        nodesByLevel.putIfAbsent(depth, () => []).add(node);
-      }
+      for (int i = 0; i < nodes.length; i++) {
+        for (int j = i + 1; j < nodes.length; j++) {
+          final nodeA = nodes[i];
+          final nodeB = nodes[j];
 
-      // Kiểm tra và giải quyết va chạm theo từng cấp
-      nodesByLevel.forEach((level, nodes) {
-        for (int i = 0; i < nodes.length; i++) {
-          for (int j = i + 1; j < nodes.length; j++) {
-            final nodeA = nodes[i];
-            final nodeB = nodes[j];
+          final centerAx = nodeA.x + nodeA.width / 2;
+          final centerAy = nodeA.y + nodeA.height / 2;
+          final centerBx = nodeB.x + nodeB.width / 2;
+          final centerBy = nodeB.y + nodeB.height / 2;
 
-            // Tính khoảng cách tối thiểu cần thiết giữa hai node
-            final requiredDistanceX =
-                (nodeA.width + nodeB.width) / 2 + minDistance;
-            final requiredDistanceY =
-                (nodeA.height + nodeB.height) / 2 + minDistance;
+          final requiredX = (nodeA.width + nodeB.width) / 2 + minPadding;
+          final requiredY = (nodeA.height + nodeB.height) / 2 + minPadding;
 
-            // Tính khoảng cách thực tế
-            final actualDistanceX = (nodeA.x - nodeB.x).abs();
-            final actualDistanceY = (nodeA.y - nodeB.y).abs();
+          final dx = centerBx - centerAx;
+          final dy = centerBy - centerAy;
+          final actualX = dx.abs();
+          final actualY = dy.abs();
 
-            // Kiểm tra va chạm
-            if (actualDistanceX < requiredDistanceX &&
-                actualDistanceY < requiredDistanceY) {
-              hasCollision = true;
+          if (actualX < requiredX && actualY < requiredY) {
+            hasCollision = true;
 
-              // Tính vector di chuyển để tách hai node
-              final overlapX = requiredDistanceX - actualDistanceX;
-              final overlapY = requiredDistanceY - actualDistanceY;
+            final overlapX = requiredX - actualX;
+            final overlapY = requiredY - actualY;
 
-              if (overlapX <= overlapY) {
-                // Di chuyển theo trục X
-                final direction = nodeA.x < nodeB.x ? -1.0 : 1.0;
-                nodeA.position =
-                    Offset(nodeA.x + direction * overlapX / 2, nodeA.y);
-                nodeB.position =
-                    Offset(nodeB.x - direction * overlapX / 2, nodeB.y);
+            final isARoot = (getNodeData(nodeA)?.depth ?? 0) == 0;
+            final isBRoot = (getNodeData(nodeB)?.depth ?? 0) == 0;
+
+            Offset deltaA = Offset.zero;
+            Offset deltaB = Offset.zero;
+
+            if (overlapX <= overlapY) {
+              final dir = dx >= 0 ? 1.0 : -1.0;
+              final shift = overlapX + 1.0;
+              if (isARoot) {
+                deltaB = Offset(dir * shift, 0);
+              } else if (isBRoot) {
+                deltaA = Offset(-dir * shift, 0);
               } else {
-                // Di chuyển theo trục Y
-                final direction = nodeA.y < nodeB.y ? -1.0 : 1.0;
-                nodeA.position =
-                    Offset(nodeA.x, nodeA.y + direction * overlapY / 2);
-                nodeB.position =
-                    Offset(nodeB.x, nodeB.y - direction * overlapY / 2);
+                deltaA = Offset(-dir * shift / 2, 0);
+                deltaB = Offset(dir * shift / 2, 0);
               }
+            } else {
+              final dir = dy >= 0 ? 1.0 : -1.0;
+              final shift = overlapY + 1.0;
+              if (isARoot) {
+                deltaB = Offset(0, dir * shift);
+              } else if (isBRoot) {
+                deltaA = Offset(0, -dir * shift);
+              } else {
+                deltaA = Offset(0, -dir * shift / 2);
+                deltaB = Offset(0, dir * shift / 2);
+              }
+            }
+
+            if (deltaA != Offset.zero) {
+              nodeA.position = Offset(nodeA.x + deltaA.dx, nodeA.y + deltaA.dy);
+            }
+            if (deltaB != Offset.zero) {
+              nodeB.position = Offset(nodeB.x + deltaB.dx, nodeB.y + deltaB.dy);
             }
           }
         }
-      });
+      }
 
-      // Nếu không còn va chạm, dừng lại
       if (!hasCollision) break;
     }
   }

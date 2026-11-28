@@ -5,18 +5,6 @@ import 'package:flutter_mind_map/flutter_mind_map.dart';
 enum ElementKind {
   ///
   rectangle,
-
-  ///
-  diamond,
-
-  ///
-  oval,
-
-  ///
-  parallelogram,
-
-  ///
-  hexagon,
 }
 
 /// Class to store [NodeElement]s and notify its changes
@@ -138,7 +126,7 @@ class NodeElement extends ChangeNotifier {
 
   @override
   String toString() {
-    return 'FlowElement text: $text, next: $next}';
+    return 'NodeElement text: $text, next: $next}';
   }
 
   // Get the handler center of this handler for the given alignment.
